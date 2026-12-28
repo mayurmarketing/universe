@@ -583,10 +583,8 @@ cv.addEventListener('touchend', function () { pinch = null; });
     if (!d || !last) return;
     e.preventDefault();
     if (target) {
-      target = Math.max(50, target * (last / d));
-      zoomTarget = target;
-      Space.zoomTo(target);
-      renderSoon();
+      var u = Space.units();
+      if (u != null) { Space.zoomUnits(u * (last / d)); renderSoon(); }
     }
     last = d;
   }, { passive: false });
@@ -616,16 +614,34 @@ var Space = (function () {
     var m = pick();
     if (m) { attach(m); return; }
     loading = true;
+    /* the module ships as an ES module now; keep the old classic build as a
+       fallback so a bad download cannot leave the sky empty */
+    import('./solar-system.esm.js').then(function (ns) {
+      var cands = [ns && ns.default, ns && ns.SolarSystem, ns];
+      var got = null;
+      for (var i = 0; i < cands.length; i++) {
+        if (cands[i] && typeof cands[i].init === 'function') { got = cands[i]; break; }
+      }
+      loading = false;
+      if (!got) { legacy(); return; }
+      window.SolarSystem = got;
+      attach(got);
+    }).catch(function () {
+      loading = false;
+      legacy();
+    });
+  }
+
+  function legacy() {
     var s = document.createElement('script');
     s.src = 'solar-system.global.js';
     s.async = true;
     s.onload = function () {
-      loading = false;
       var got = pick();
       if (!got) { failed = true; return; }
       attach(got);
     };
-    s.onerror = function () { loading = false; failed = true; };
+    s.onerror = function () { failed = true; };
     document.head.appendChild(s);
   }
 
@@ -637,7 +653,11 @@ var Space = (function () {
         showLabels: true,
         starField: true,
         onDescendToEarth: function (e) {
+          /* the event can carry the altitude the tween started from, which
+             would land the globe view far too high; the last altitude we
+             actually watched is the trustworthy one */
           var km = (e && typeof e.altitudeKm === 'number') ? e.altitudeKm : 0;
+          if (lastSeenKm && (!km || km > lastSeenKm * 3)) km = lastSeenKm;
           exitCosmos(fromKm(km));
         },
         onSelect: function (e) {
@@ -679,6 +699,16 @@ var Space = (function () {
       var z = (ready && mod && mod.getZoom) ? mod.getZoom() : null;
       return (z && typeof z.altitudeKm === 'number') ? z.altitudeKm : null;
     },
+    zoomUnits: function (factor) {
+      var z = this.getZoom();
+      if (!z || typeof z.units !== 'number' || !isFinite(z.units)) return false;
+      mod.setScale(Math.max(0.004, z.units * factor));
+      return true;
+    },
+    units: function () {
+      var z = this.getZoom();
+      return (z && typeof z.units === 'number') ? z.units : null;
+    },
     zoomTo: function (km) {
       if (!ready || !mod || !mod.setZoom || typeof km !== 'number' || !isFinite(km)) return false;
       mod.setZoom(Math.max(50, km));
@@ -688,7 +718,7 @@ var Space = (function () {
       if (ready && mod.focus) mod.focus(id);
       if (id) {
         state.bodyName = id; state.bodyId = id;
-        lastPanelKey = ''; zoomTarget = 0;
+        lastPanelKey = ''; pendingUnits = 0;
         renderSoon();
       }
     },
@@ -709,6 +739,17 @@ var SPACE_ENGINE = Space.init();
 window.__SPACE = Space; window.__ENGINE = SPACE_ENGINE;
 /* the 11 MB sky starts loading once the globe is already on screen */
 setTimeout(function () { Space.preload(); }, 1600);
+
+/* whatever moves the camera - a click in the scene, the module's own panel,
+   a ladder rung, a zoom - the header follows the body actually in focus */
+var lastBodySeen = '', lastSeenKm = 0;
+setInterval(function () {
+  if (state.mode !== 'cosmos' || !Space.isModule()) return;
+  var z = Space.getZoom();
+  var bid = (z && z.bodyId) ? String(z.bodyId) : '';
+  if (z && typeof z.altitudeKm === 'number') lastSeenKm = z.altitudeKm;
+  if (bid && bid !== lastBodySeen) { lastBodySeen = bid; renderSoon(); }
+}, 400);
 
 /* ------------------------------------------------------------ mode switch */
 function enterCosmos(dist) {
@@ -737,8 +778,9 @@ function enterCosmos(dist) {
   sizeCanvas();
   render();
 }
-function exitCosmos() {
+function exitCosmos(dist) {
   if (state.mode === 'earth') return;
+  if (typeof dist === 'number' && dist > 0) state.alt = dist;
   state.mode = 'earth';
   state.suppress = true;
   $('space').classList.remove('on');
@@ -793,6 +835,8 @@ function fmtDist(m) {
 }
 
 var lastPanelKey = '', lastAlt = '', lastTag = '';
+var BODY_LABEL = { sun: 'Sun', mercury: 'Mercury', venus: 'Venus', earth: 'Earth', moon: 'Moon',
+  mars: 'Mars', jupiter: 'Jupiter', saturn: 'Saturn', uranus: 'Uranus', neptune: 'Neptune' };
 
 /* the module animates its camera, so read the altitude back over the next
    few frames instead of once, or the readout trails the gesture by a step */
@@ -802,17 +846,43 @@ function renderSoon() {
   (function tick() { render(); if (++n < 24) requestAnimationFrame(tick); })();
 }
 
-var zoomTarget = 0;
+/* the module's setZoom stops about four body radii out, far too high to look
+   at a planet; setScale moves the camera in scene units and has no such floor,
+   so the buttons drive that instead */
+var pendingUnits = 0, pendingUntil = 0, lastUnits = 0, floorKm = 220;
 function moduleZoom(factor) {
-  var km = Space.getKm();
-  if (km == null) return false;
-  var base = km;
-  if (zoomTarget && zoomTarget / km < 1.5 && km / zoomTarget < 1.5) base = zoomTarget;
-  zoomTarget = Math.max(50, base * factor);
-  if (!Space.zoomTo(zoomTarget)) return false;
+  var u = Space.units();
+  if (u == null) return false;
+  var base = u;
+  if (pendingUnits && pendingUnits / u < 1.5 && u / pendingUnits < 1.5) base = pendingUnits;
+  pendingUnits = Math.max(0.004, base * factor);
+  lastUnits = u;
+  if (!Space.zoomUnits(pendingUnits / u)) return false;
+  pendingUntil = Date.now() + 4000;
   renderSoon();
   return true;
 }
+
+setInterval(function () {
+  if (!pendingUnits) return;
+  var u = Space.units(), km = Space.getKm();
+  if (u == null || Date.now() > pendingUntil) { pendingUnits = 0; return; }
+  if (km != null && km < floorKm && pendingUnits < u) {
+    /* too close to the surface to read: back off and hold here */
+    pendingUnits = 0; Space.zoomUnits(lastUnits / u || 1.1); renderSoon(); return;
+  }
+  if (Math.abs(u - pendingUnits) <= pendingUnits * 0.02) { pendingUnits = 0; renderSoon(); return; }
+  Space.zoomUnits(pendingUnits / u);
+}, 180);
+
+/* any direct gesture on the sky cancels the push, so it never fights the user */
+(function () {
+  var el = document.getElementById('space');
+  function cancel() { pendingUnits = 0; }
+  el.addEventListener('pointerdown', cancel, { passive: true });
+  el.addEventListener('wheel', cancel, { passive: true });
+  el.addEventListener('touchstart', cancel, { passive: true });
+})();
 
 function render() {
   if (state.mode === 'cosmos' && !Space.isModule()) drawCosmos();
@@ -826,10 +896,14 @@ function render() {
   var name = L ? L.name : 'Ejipura';
   var tag = state.mode === 'cosmos' ? 'designed scale model' : 'real map data';
   if (moduleOn) {
-    name = state.bodyName || 'The solar system';
-    if (/^the /.test(name)) name = 'The ' + name.slice(4);
+    /* the module owns the camera, so the body it reports is the truth about
+       what is on screen; never trust a name remembered from an earlier step */
+    var bid = (z && z.bodyId) ? String(z.bodyId) : (state.bodyId || '');
+    var bname = BODY_LABEL[bid] || (bid ? bid.charAt(0).toUpperCase() + bid.slice(1) : '');
+    name = bname ? 'The ' + bname : 'The solar system';
+    if (bid && bid !== state.bodyId) { state.bodyId = bid; state.bodyName = bid; }
     tag = 'NASA data \u00b7 distances compressed';
-    if (id === 'milky-way' || id === 'solar-system') tag = 'NASA sky map \u00b7 the 3D model stops at 4.6 AU';
+    if (!z || typeof z.altitudeKm !== 'number' || z.altitudeKm > 2e7) tag = 'NASA sky map \u00b7 the 3D model stops at 4.6 AU';
     if (z && typeof z.altitudeKm === 'number') h = z.altitudeKm * 1000 + 6.371e6;
   }
   var desc = L ? L.description : '';
