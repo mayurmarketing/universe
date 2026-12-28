@@ -62,6 +62,7 @@ var viewer = new Cesium.Viewer('globe', {
   contextOptions: { webgl: { alpha: false, powerPreference: 'high-performance' } }
 });
 var scene = viewer.scene;
+window.__v = viewer; window.__S = state;
 scene.globe.baseColor = Cesium.Color.fromCssColorString('#0a0f18');
 scene.globe.showGroundAtmosphere = true;
 scene.globe.maximumScreenSpaceError = 1.4;
@@ -80,7 +81,18 @@ viewer.imageryLayers.addImageryProvider(new Cesium.UrlTemplateImageryProvider({
   url: 'https://server.arcgisonline.com/ArcGIS/rest/services/Reference/World_Boundaries_and_Places/MapServer/tile/{z}/{y}/{x}',
   maximumLevel: 10, minimumLevel: 0, show: true
 }));
-viewer.scene.light = new Cesium.DirectionalLight({ direction: new Cesium.Cartesian3(-0.35, 0.55, -0.75) });
+(function () {
+  var enu = Cesium.Transforms.eastNorthUpToFixedFrame(Cesium.Cartesian3.fromDegrees(EJ.lon, EJ.lat, 0));
+  var east = Cesium.Matrix4.getColumn(enu, 0, new Cesium.Cartesian4());
+  var north = Cesium.Matrix4.getColumn(enu, 1, new Cesium.Cartesian4());
+  var up = Cesium.Matrix4.getColumn(enu, 2, new Cesium.Cartesian4());
+  var d = new Cesium.Cartesian3(
+    -(up.x + 0.45 * east.x + 0.28 * north.x),
+    -(up.y + 0.45 * east.y + 0.28 * north.y),
+    -(up.z + 0.45 * east.z + 0.28 * north.z));
+  Cesium.Cartesian3.normalize(d, d);
+  viewer.scene.light = new Cesium.DirectionalLight({ direction: d, intensity: 2.1 });
+})();
 
 /* ------------------------------------------------------------ home camera */
 function goHome(animate) {
@@ -107,9 +119,9 @@ function addBuildings(MD) {
       var t = Math.min(1, h / 42);
       var seed = (i * 2654435761 % 97) / 97;
       var col = Cesium.Color.fromBytes(
-        168 - 42 * t + seed * 16,
-        170 - 46 * t + seed * 14,
-        176 - 52 * t + seed * 12
+        196 - 34 * t + seed * 14,
+        198 - 38 * t + seed * 12,
+        204 - 42 * t + seed * 10
       );
       insts.push(new Cesium.GeometryInstance({
         geometry: geom,
@@ -487,7 +499,7 @@ function nearestPoi(lon, lat) {
 }
 
 function bandFor(h) {
-  if (h < 400) return 'street';
+  if (h < 700) return 'street';
   if (h < 3200) return 'area';
   if (h < 160000) return 'city';
   if (h < 2.6e6) return 'country';
@@ -562,23 +574,27 @@ function render() {
   }
 
   var key = name + '|' + Math.round(Math.log10(Math.max(h, 1)) * 20) + '|' + facts.join('~');
-  if (key === lastPanelKey) { updateAlt(h); return; }
+  if (key === lastPanelKey) { updateAlt(h, tag); return; }
   lastPanelKey = key;
 
   $('level').textContent = name;
-  $('ptitle').innerHTML = '';
-  $('ptitle').appendChild(document.createTextNode(name));
-  var sp = document.createElement('span'); sp.textContent = tag; $('ptitle').appendChild(sp);
+  $('ptitle').style.display = 'none';
   var ul = $('pfacts'); ul.innerHTML = '';
   facts.forEach(function (f) {
     var li = document.createElement('li'); li.textContent = f; ul.appendChild(li);
   });
   $('pnote').innerHTML = note;
-  updateAlt(h);
+  updateAlt(h, tag);
   markLadder(h);
 }
 var lastAlt = '';
-function updateAlt(h) { var t = fmtDist(h); if (t !== lastAlt) { lastAlt = t; $('alt').textContent = t; } }
+var lastTag = '';
+function updateAlt(h, tag) {
+  var t = fmtDist(h);
+  if (tag && tag !== lastTag) { lastTag = tag; }
+  var line = t + (lastTag ? '  \u00b7  ' + lastTag : '');
+  if (line !== lastAlt) { lastAlt = line; $('alt').textContent = line; }
+}
 
 /* ----------------------------------------------------------------- ladder */
 var LADDER = [
