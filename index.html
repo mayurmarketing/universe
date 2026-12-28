@@ -811,6 +811,14 @@ function moduleZoom(factor) {
   zoomTarget = Math.max(50, base * factor);
   if (!Space.zoomTo(zoomTarget)) return false;
   renderSoon();
+  /* the module ignores setZoom while its camera is still easing, so a quick
+     second tap lands on nothing: re-issue the target once it is free */
+  [140, 340, 700].forEach(function (ms) {
+    setTimeout(function () {
+      var km2 = Space.getKm();
+      if (km2 != null && Math.abs(km2 - zoomTarget) > zoomTarget * 0.02) Space.zoomTo(zoomTarget);
+    }, ms);
+  });
   return true;
 }
 
